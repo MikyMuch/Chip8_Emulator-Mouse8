@@ -1,6 +1,6 @@
 # Mouse8: Chip8 emulator for linux
 
-A Chip8 emulator accurate to the original interpreter for Linux, made in C with SDL3.
+A Chip8 emulator accurate to the original interpreter. Made for Linux, written in C with SDL3.
 
 ## Usage
 
