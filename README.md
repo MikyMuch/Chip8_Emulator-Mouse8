@@ -1,3 +1,9 @@
-A Chip8 interpreter made in C for Linux.
+# Mouse8: Chip8 emulator for linux
 
-It currently reads the program and runs most basic opcodes, but it does not have any screen, sound or timer capabilities yet. It can use custom fonts too.
+A Chip8 emulator accurate to the original interpreter for Linux, made in C with SDL3.
+
+## Usage
+
+```javascript
+./mouse8 'rom name' 'custom fonts(optional)'
+```
