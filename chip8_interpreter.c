@@ -99,7 +99,7 @@ void initSDL(sdl_t* instance) {
     if (!SDL_Init(SDL_INIT_AUDIO | SDL_INIT_VIDEO)) {char buff[256]; sprintf(buff, "Failed to initialize SDL: %s\n", SDL_GetError()); ErrorExit(buff);}
     SDL_SetHint("SDL_VIDEO_X11_WMCLASS", "mouse8");
     instance->window = SDL_CreateWindow(WINDOW_TITLE, WINDOW_WIDTH, WINDOW_HEIGHT, SDL_WINDOW_RESIZABLE);
-    if (instance->window == NULL) {char buff[256]; sprintf("Failed to create SDL window: %s\n", SDL_GetError()); ErrorExit(buff);}
+    if (instance->window == NULL) {char buff[256]; sprintf(buff, "Failed to create SDL window: %s\n", SDL_GetError()); ErrorExit(buff);}
     instance->renderer = SDL_CreateRenderer(instance->window, NULL);
     if (instance->renderer == NULL) {char buff[256]; sprintf(buff, "Failed to create SDL renderer: %s\n", SDL_GetError()); ErrorExit(buff);}
     if (!(SDL_SetRenderLogicalPresentation(instance->renderer, 64, 32, SDL_LOGICAL_PRESENTATION_LETTERBOX)))  {char buff[256]; sprintf(buff, "Failed to set SDL renderer internal resolution: %s\n", SDL_GetError()); ErrorExit(buff);}
@@ -179,6 +179,7 @@ void chip8_initialize(chip8_t* cpu, int file, char* fonts_file) {
     ssize_t file_size = lseek(file, 0, SEEK_END);      if (file_size > (4096 - 512)) ErrorExit("Error: Program too large\n");
     lseek(file, 0, SEEK_SET);
     read(file, &cpu->mem[0x200], file_size*sizeof(uint8_t));
+    close(file);
     for (int i = 0; i < 0x200; ++i) {cpu->mem[i] = 0;}
     cpu->PC = 0x200;
     cpu->SP = 0;
@@ -350,7 +351,7 @@ bool chip8_cycle(chip8_t* cpu) {
         cpu->PC = cpu->V[0x0] + NNN;    if (cpu->PC >= 4095) ErrorExit("Program Error: Try to access out of bounds memory\n");
         break;
     case 0xC:           // RND Vx, byte
-        cpu->V[X] = rand()%256 & 0x0000000000FF;
+        cpu->V[X] = rand()%256 & 0x0000000000FF & KK;
         break;
     case 0xD:           // DRW Vx, Vy, nibble
         uint8_t x_start = cpu->V[X] % CHIP8_WIDTH;
@@ -418,12 +419,7 @@ bool chip8_cycle(chip8_t* cpu) {
             cpu->I += cpu->V[X];
             break;
         case 0x29:      // LD F, Vx
-            if (cpu->V[X] & 0xF0) {
-                char buff[128];
-                sprintf(buff, "Program Error: Invalid instruction at adress 0x%04X\n", cpu->PC-2);
-                ErrorExit(buff);
-            }
-            cpu->I = FONT_BYTE_SIZE * cpu->V[X];
+            cpu->I = FONT_BYTE_SIZE * (cpu->V[X] & 0x0F) + CHIP8_FONTSET_MEM_IDNEX;
             break;
         case 0x33:
             cpu->mem[cpu->I] = (cpu->V[X] / 100) % 10;
@@ -537,5 +533,6 @@ int main(int argc, char* argv[]) {
             update_screen(&cpu, &sdl_instance);
             cycle_flag = 0;
         }
+        SDL_Delay(1);
     }
 }
