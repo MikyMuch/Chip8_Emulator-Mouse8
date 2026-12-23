@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <string.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <time.h>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -63,6 +64,7 @@ void ErrorExit(char* msg) {
     if (errno != 0){
         perror(msg);
         snprintf(buff, sizeof(buff), "%s: %s", msg, strerror(errno));
+        errno = 0;
     }
     else {
         write (2, msg, strlen(msg));
@@ -88,8 +90,10 @@ typedef struct sdl_struct {
 } sdl_t;
 
 void freeSDL(sdl_t* instance) {
-    if (instance->window != NULL) SDL_DestroyWindow(instance->window);
+    if (instance->timer != 0) SDL_RemoveTimer(instance->timer);
+    if (instance->texture != NULL) SDL_DestroyTexture(instance->texture);
     if (instance->renderer != NULL) SDL_DestroyRenderer(instance->renderer);
+    if (instance->window != NULL) SDL_DestroyWindow(instance->window);
     if (instance->audio != NULL) SDL_DestroyAudioStream(instance->audio);
     SDL_Quit();
 }
@@ -104,8 +108,7 @@ void initSDL(sdl_t* instance) {
     if (instance->renderer == NULL) {char buff[256]; sprintf(buff, "Failed to create SDL renderer: %s\n", SDL_GetError()); ErrorExit(buff);}
     if (!(SDL_SetRenderLogicalPresentation(instance->renderer, 64, 32, SDL_LOGICAL_PRESENTATION_LETTERBOX)))  {char buff[256]; sprintf(buff, "Failed to set SDL renderer internal resolution: %s\n", SDL_GetError()); ErrorExit(buff);}
     SDL_Surface* icon = IMG_Load("img/icon.png");
-    SDL_SetWindowIcon(instance->window, icon);
-    SDL_DestroySurface(icon);
+    if (icon != NULL)       {SDL_SetWindowIcon(instance->window, icon); SDL_DestroySurface(icon);}
     instance->texture = SDL_CreateTexture(instance->renderer, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, CHIP8_WIDTH, CHIP8_HEIGHT);
     if (instance->texture == NULL)   {char buff[256]; sprintf(buff, "Failed to create SDL render texture: %s\n", SDL_GetError()); ErrorExit(buff);}
     SDL_SetTextureScaleMode(instance->texture, SDL_SCALEMODE_NEAREST);
@@ -144,7 +147,7 @@ void sdl_play_audio(sdl_t* instance) {
 
     for (int i = 0; i < samples_to_generate; ++i) {
         uint64_t current_time = instance->samples_played + i;
-        if ((current_time % instance->audio_period) < (instance->audio_period / 2)) {
+        if ((current_time % instance->audio_period) < (uint64_t)(instance->audio_period / 2)) {
             temp_buffer[i] = instance->audio_volume;
         } else {
             temp_buffer[i] = -instance->audio_volume;
@@ -175,12 +178,18 @@ typedef struct chip8 {
 /*** @brief Initializes the cpu and loads the fonts and given program to memory*/
 void chip8_initialize(chip8_t* cpu, int file, char* fonts_file) {
     cpu->sleeping = false;
-    for (int i = 0; i < sizeof(cpu->display); ++i) {cpu->display[i] = 0;}
-    ssize_t file_size = lseek(file, 0, SEEK_END);      if (file_size > (4096 - 512)) ErrorExit("Error: Program too large\n");
+    for (size_t i = 0; i < sizeof(cpu->display); ++i) {cpu->display[i] = 0;}
+    ssize_t file_size = lseek(file, 0, SEEK_END);
+        if (file_size > (4096 - 512)) ErrorExit("Error: Program too large\n");
+        if (file_size == -1) ErrorExit("Error: Failed to get program size\n");
     lseek(file, 0, SEEK_SET);
     read(file, &cpu->mem[0x200], file_size*sizeof(uint8_t));
     close(file);
     for (int i = 0; i < 0x200; ++i) {cpu->mem[i] = 0;}
+    for (int i = 0; i < 16; ++i) {
+        cpu->V[i] = 0;
+        cpu->stack[i] = 0;
+    }
     cpu->PC = 0x200;
     cpu->SP = 0;
     cpu->I = 0;
@@ -212,6 +221,7 @@ void chip8_initialize(chip8_t* cpu, int file, char* fonts_file) {
             sprite = strtok(NULL, " \n\t");
         }
         if (mem_index < CHIP8_FONTSET_SIZE) ErrorExit("Error: The fonts format is not correct (too few characters)\n");
+        close(fonts);
     }
     cpu->pressed_keys = 0;
     cpu->prev_keys = 0;
@@ -236,8 +246,9 @@ void chip8_initialize(chip8_t* cpu, int file, char* fonts_file) {
 
 /*** @brief Executes a whole cpu cycle, returns true when executing a wait for v-blank instruction*/
 bool chip8_cycle(chip8_t* cpu) {
+    if (cpu->PC >= 4095) ErrorExit("Program Error: Try to access out of bounds memory\n");
     uint16_t opcode = (cpu->mem[cpu->PC] << 8 | cpu->mem[cpu->PC + 1]);
-    cpu->PC += 2;    if (cpu->PC >= 4095) ErrorExit("Program Error: Try to access out of bounds memory\n");
+    cpu->PC += 2; 
     uint8_t opcode_nibble = opcode >> 12 & 0x000F;
     uint16_t NNN = opcode & 0x0FFF;
     uint8_t KK = opcode & 0x00FF;
@@ -251,11 +262,12 @@ bool chip8_cycle(chip8_t* cpu) {
         switch (opcode)
         {
         case 0x00E0:    // CLS
-            for (int i = 0; i < sizeof(cpu->display); ++i) {
+            for (size_t i = 0; i < sizeof(cpu->display); ++i) {
                 cpu->display[i] = 0;
             }
             break;
-        case 0x0EE:     // RET
+        case 0x00EE:     // RET
+            if (cpu->SP == 0)   ErrorExit("Program Error: Stack underflow\n");
             --cpu->SP;
             cpu->PC = cpu->stack[cpu->SP];
             break;
@@ -318,8 +330,8 @@ bool chip8_cycle(chip8_t* cpu) {
             cpu->V[0xF] = flag;
             break;
         case 0x6:         // SHR Vx {, Vy}
-            flag = cpu->V[X] & 0x01 ? 1 : 0;
             cpu->V[X] = cpu->V[Y];
+            flag = cpu->V[X] & 0x01;
             cpu->V[X] >>= 1;
             cpu->V[0xF] = flag;
             break;
@@ -329,8 +341,8 @@ bool chip8_cycle(chip8_t* cpu) {
             cpu->V[0xF] = flag;
             break;
         case 0xE:         // SHL Vx {, Vy}
-            flag = cpu->V[X] & 0x80 ? 1 : 0;
             cpu->V[X] = cpu->V[Y];
+            flag = (cpu->V[X] & 0x80) ? 1 : 0;
             cpu->V[X] <<= 1;
             cpu->V[0xF] = flag;
             break;
@@ -359,6 +371,7 @@ bool chip8_cycle(chip8_t* cpu) {
         uint8_t flag = 0;
         for (int col = 0; col < N; ++col) {
             if (y_start + col >= CHIP8_HEIGHT) break;
+            if (cpu->I + col >= 4096) ErrorExit("Program Error: Sprite out of bounds memory\n");
             uint8_t sprite_byte = cpu->mem[cpu->I+col];
             for (int row = 0; row < 8; ++row) {
                 if (x_start + row >= CHIP8_WIDTH) continue;
@@ -422,20 +435,21 @@ bool chip8_cycle(chip8_t* cpu) {
             cpu->I = FONT_BYTE_SIZE * (cpu->V[X] & 0x0F) + CHIP8_FONTSET_MEM_IDNEX;
             break;
         case 0x33:
+            if (cpu->I + 2 >= 4096) ErrorExit("Program Error: Try to access out of bounds memory\n");
             cpu->mem[cpu->I] = (cpu->V[X] / 100) % 10;
             cpu->mem[cpu->I+1] = (cpu->V[X] / 10) % 10;
             cpu->mem[cpu->I+2] = cpu->V[X] % 10;
             break;
         case 0x55:
             for (uint8_t i = 0; i <= X; ++i) {
-                if (cpu->I > 4096) ErrorExit("Program Error: Try to access out of bounds memory\n");
+                if (cpu->I > 4095) ErrorExit("Program Error: Try to access out of bounds memory\n");
                 cpu->mem[cpu->I] = cpu->V[i];
                 ++cpu->I;
             }
             break;
         case 0x65:
             for (uint8_t i = 0; i <= X; ++i) {
-                if (cpu->I > 4096) ErrorExit("Program Error: Try to access out of bounds memory\n");
+                if (cpu->I > 4095) ErrorExit("Program Error: Try to access out of bounds memory\n");
                 cpu->V[i] = cpu->mem[cpu->I];
                 ++cpu->I;
             }
@@ -484,8 +498,9 @@ void update_screen(chip8_t* cpu, sdl_t* instance) {
 }
 
 Uint32 enable_cycle_flag(void* input, SDL_TimerID timerID, Uint32 interval) {
-    bool* flag = (bool *)input;
-    *flag = 1;
+    (void)timerID;
+    atomic_bool* flag = (atomic_bool *)input;
+    atomic_store(flag, true);
     return interval;
 }
 
@@ -509,7 +524,7 @@ int main(int argc, char* argv[]) {
     initSDL(&sdl_instance);
     instinitSDL(&sdl_instance);
 
-    bool cycle_flag = false;
+    atomic_bool cycle_flag = false;
     sdl_instance.timer = SDL_AddTimer(CHIP8_FREQUENCY_MS, enable_cycle_flag, &cycle_flag);
     while (1) {
         while(SDL_PollEvent(&sdl_instance.event)) {
@@ -518,20 +533,17 @@ int main(int argc, char* argv[]) {
                 return 0;
             }
         }
-        if (cycle_flag) {
-            if (!cpu.sleeping) {
-                if (cpu.DT > 0) --cpu.DT;
-                if (cpu.ST > 0) {
-                    --cpu.ST;
-                    sdl_play_audio(&sdl_instance);
-                }
+        if (atomic_exchange(&cycle_flag, false)) {
+            if (cpu.DT > 0) --cpu.DT;
+            if (cpu.ST > 0) {
+                --cpu.ST;
+                sdl_play_audio(&sdl_instance);
             }
             chip8_update_keyboard(&cpu);
             for (int i = 0; i < CHIP8_IPC; ++i) {
                 if (chip8_cycle(&cpu)) break;
             }
             update_screen(&cpu, &sdl_instance);
-            cycle_flag = 0;
         }
         SDL_Delay(1);
     }
